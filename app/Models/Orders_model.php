@@ -24,7 +24,7 @@ class Orders_model extends Model
     protected $table = 'orders';
     protected $primaryKey = 'id';
     protected $returnType = 'array';
-    protected $allowedFields = ['partner_id', 'assigned_handyman_id', 'user_id', 'city_id', 'city', 'total', 'promo_code', 'promo_discount', 'final_total', 'payment_method', 'admin_earnings', 'visiting_charges', 'partner_earnings', 'address_id', 'address', 'date_of_service', 'starting_time', 'ending_time', 'duration', 'status', 'status_changed_by_type', 'status_changed_by_id', 'remarks', 'payment_status', 'otp', 'isRefunded', 'payment_status_of_additional_charge', 'additional_charges', 'total_additional_charge', 'custom_job_request_id', 'payment_method_of_additional_charge'];
+    protected $allowedFields = ['partner_id', 'assigned_handyman_id', 'user_id', 'city_id', 'city', 'total', 'promo_code', 'promo_discount', 'final_total', 'payment_method', 'payment_timing', 'admin_earnings', 'visiting_charges', 'partner_earnings', 'address_id', 'address', 'date_of_service', 'starting_time', 'ending_time', 'duration', 'status', 'status_changed_by_type', 'status_changed_by_id', 'remarks', 'payment_status', 'otp', 'isRefunded', 'payment_status_of_additional_charge', 'additional_charges', 'total_additional_charge', 'custom_job_request_id', 'payment_method_of_additional_charge'];
 
     protected function getAdditionalChargeTaxAmount(?string $additionalCharges): float
     {
@@ -57,12 +57,14 @@ class Orders_model extends Model
         }
     }
     /**
-     * COD orders never get a transactions row (place_order() only inserts one for
-     * online gateways), so transactions.status is always null for them. COD payment
-     * state instead lives on orders.status: cash is only collected on completion.
+     * Legacy COD orders use order completion as the payment signal. Pay-on-service
+     * orders keep their deferred gateway state on the transactions row instead.
      */
-    public function getPaymentStatus(?string $paymentMethod, ?string $orderStatus, ?string $transactionStatus): string
+    public function getPaymentStatus(?string $paymentMethod, ?string $orderStatus, ?string $transactionStatus, ?string $paymentTiming = null): string
     {
+        if ($paymentTiming === 'pay_on_service') {
+            return $transactionStatus === 'success' ? 'success' : ($transactionStatus === 'failed' ? 'failed' : 'pending');
+        }
         if ($paymentMethod === 'cod') {
             return $orderStatus === 'completed' ? 'success' : 'pending';
         }
@@ -1033,7 +1035,8 @@ class Orders_model extends Model
                 if ($row['payment_method_of_additional_charge'] == "cod" && $row['status'] != "completed" && ($row['total_additional_charge'] != 0 || $row['total_additional_charge'] != "")) {
                     $tempRow['payment_status_of_additional_charge'] = "0";
                 }
-                $tempRow['payment_status'] = $this->getPaymentStatus($row['payment_method'], $row['status'], $row['payment_status'] ?? null);
+                $tempRow['payment_timing'] = $row['payment_timing'] ?? null;
+                $tempRow['payment_status'] = $this->getPaymentStatus($row['payment_method'], $row['status'], $row['payment_status'] ?? null, $row['payment_timing'] ?? null);
                 if (!$from_app) {
                     $tempRow['date_of_service'] = format_date($row['date_of_service'], 'd-m-Y ');
                 } else {
@@ -1992,7 +1995,8 @@ class Orders_model extends Model
                 }
                 $tempRow['total_additional_charge'] = $row['total_additional_charge'];
                 $tempRow['payment_method_of_additional_charge'] = $row['payment_method_of_additional_charge'];
-                $tempRow['payment_status'] = $this->getPaymentStatus($row['payment_method'], $row['status'], $row['payment_status'] ?? null);
+                $tempRow['payment_timing'] = $row['payment_timing'] ?? null;
+                $tempRow['payment_status'] = $this->getPaymentStatus($row['payment_method'], $row['status'], $row['payment_status'] ?? null, $row['payment_timing'] ?? null);
                 if (!$from_app) {
                     $tempRow['date_of_service'] = format_date($row['date_of_service'], 'd-m-Y ');
                 } else {

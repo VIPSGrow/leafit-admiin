@@ -83,7 +83,7 @@ class BookingsApiController extends BaseController
             }
 
             $ordersModel = model(Orders_model::class);
-            $order = $ordersModel->select('status, payment_method, address_id')->where('id', $orderId)->first();
+            $order = $ordersModel->select('status, payment_method, payment_timing, address_id')->where('id', $orderId)->first();
             if (!empty($order) && ($order['payment_method'] ?? '') !== 'cod') {
                 $transaction = model(Transaction_model::class)
                     ->select('status')
@@ -335,7 +335,7 @@ class BookingsApiController extends BaseController
 
             $ordersModel = model(Orders_model::class);
             $booking = $ordersModel
-                ->select('orders.id as order_id, orders.status AS order_status, orders.address_id, orders.date_of_service, orders.starting_time, orders.ending_time, orders.address, orders.remarks, orders.total, orders.final_total, orders.payment_method, orders.work_started_proof, orders.work_completed_proof, orders.payment_method_of_additional_charge, orders.additional_charges, orders.total_additional_charge, orders.payment_status_of_additional_charge, orders.order_latitude AS latitude, orders.order_longitude AS longitude, orders.visiting_charges, t.status AS payment_status, u.id AS customer_id, u.username AS customer_name, u.phone AS customer_phone, u.country_code AS customer_country_code, u.email AS customer_email, bh.status AS handyman_status, bh.rejected_reason, bh.is_lead, pd.address AS provider_address')
+                ->select('orders.id as order_id, orders.status AS order_status, orders.address_id, orders.date_of_service, orders.starting_time, orders.ending_time, orders.address, orders.remarks, orders.total, orders.final_total, orders.payment_method, orders.payment_timing, orders.work_started_proof, orders.work_completed_proof, orders.payment_method_of_additional_charge, orders.additional_charges, orders.total_additional_charge, orders.payment_status_of_additional_charge, orders.order_latitude AS latitude, orders.order_longitude AS longitude, orders.visiting_charges, t.status AS payment_status, u.id AS customer_id, u.username AS customer_name, u.phone AS customer_phone, u.country_code AS customer_country_code, u.email AS customer_email, bh.status AS handyman_status, bh.rejected_reason, bh.is_lead, pd.address AS provider_address')
                 ->join('users u', 'u.id = orders.user_id', 'left')
                 ->join('booking_handymen bh', 'bh.order_id = orders.id AND bh.handyman_id = ' . $handymanId, 'inner')
                 ->join('transactions t', "t.order_id = orders.id AND t.transaction_type = 'transaction'", 'left')

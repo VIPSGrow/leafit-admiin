@@ -3941,21 +3941,21 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
     if ($reorder == 'yes' && !empty($order_id)) {
         $builder = $db->table('order_services os');
         $service_record = $builder
-            ->select('os.id as cart_id,os.service_id,os.quantity as qty,s.image as service_image,s.*,s.title as service_name,p.username as partner_name,pd.visiting_charges as visiting_charges,cat.name as category_name')
+            ->select('os.id as cart_id,os.service_id,os.quantity as qty,o.partner_id as selected_provider_id,s.image as service_image,s.*,s.title as service_name,p.username as partner_name,pd.visiting_charges as visiting_charges,cat.name as category_name')
             ->join('services s', 'os.service_id=s.id', 'left')
             ->join('orders o', 'o.id=os.order_id', 'left')
-            ->join('users p', 'p.id=s.user_id', 'left')
+            ->join('users p', 'p.id=o.partner_id', 'left')
             ->join('categories cat', 'cat.id=s.category_id', 'left')
-            ->join('partner_details pd', 'pd.partner_id=s.user_id', 'left')
+            ->join('partner_details pd', 'pd.partner_id=o.partner_id', 'left')
             ->where('os.order_id', $order_id)
             ->where('o.user_id', $user_id)->orderBy($sort, $order)->limit($limit, $offset)->get()->getResultArray();
     } else {
         $service_record = $builder
-            ->select('c.id as cart_id,c.service_id,c.qty,c.is_saved_for_later,s.image as service_image,s.*,s.title as service_name,p.username as partner_name,pd.visiting_charges as visiting_charges,cat.name as category_name')
+            ->select('c.id as cart_id,c.service_id,c.provider_id,c.qty,c.is_saved_for_later,COALESCE(NULLIF(c.provider_id, 0), s.user_id) as selected_provider_id,s.image as service_image,s.*,s.title as service_name,p.username as partner_name,pd.visiting_charges as visiting_charges,cat.name as category_name', false)
             ->join('services s', 'c.service_id=s.id', 'left')
-            ->join('users p', 'p.id=s.user_id', 'left')
+            ->join('users p', 'p.id = COALESCE(NULLIF(c.provider_id, 0), s.user_id)', 'left', false)
             ->join('categories cat', 'cat.id=s.category_id', 'left')
-            ->join('partner_details pd', 'pd.partner_id=s.user_id', 'left')
+            ->join('partner_details pd', 'pd.partner_id = COALESCE(NULLIF(c.provider_id, 0), s.user_id)', 'left', false)
             ->where('c.user_id', $user_id)->orderBy($sort, $order)->limit($limit, $offset)->get()->getResultArray();
     }
     $bulkData = $rows = $tempRow = array();
@@ -3978,6 +3978,7 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
         $tempRow['id'] = $row['cart_id'];
         $tempRow['order_id'] = $order_id ?? "";
         $tempRow['service_id'] = $row['service_id'];
+        $tempRow['provider_id'] = $row['selected_provider_id'];
         $tempRow['is_saved_for_later'] = isset($row['is_saved_for_later']) ? $row['is_saved_for_later'] : "";
         $tempRow['qty'] = isset($row['qty']) ? $row['qty'] : 0;
         $tempRow['visiting_charges'] = $row['visiting_charges'];
@@ -3986,7 +3987,8 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
         $taxPercentageData = fetch_details('taxes', ['id' => $row['tax_id']], ['percentage']);
         $taxPercentage = !empty($taxPercentageData) ? $taxPercentageData[0]['percentage'] : 0;
         $tempRow['servic_details']['id'] = $row['id'];
-        $tempRow['servic_details']['partner_id'] = $row['user_id'];
+        $tempRow['servic_details']['partner_id'] = $row['selected_provider_id'];
+        $tempRow['servic_details']['provider_id'] = $row['selected_provider_id'];
         $tempRow['servic_details']['category_id'] = $row['category_id'];
         $tempRow['servic_details']['category_name'] = $row['category_name'];
 
@@ -3995,7 +3997,7 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
         $translatedCategoryData = get_translated_category_data_for_api($row['category_id'], $categoryFallbackData);
 
         $tempRow['servic_details']['partner_name'] = $row['partner_name'];
-        $tempRow['servic_details']['translated_partner_name'] = get_translated_partner_field($row['user_id'], 'username', $row['partner_name']);
+        $tempRow['servic_details']['translated_partner_name'] = get_translated_partner_field($row['selected_provider_id'], 'username', $row['partner_name']);
         $tempRow['servic_details']['tax_type'] = $row['tax_type'];
         $tempRow['servic_details']['tax_id'] = $row['tax_id'];
         $tempRow['servic_details']['current_tax_percentage'] = $taxPercentage;
@@ -4119,16 +4121,20 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
         $cart_builder = $db->table('cart');
         foreach ($service_record as $key => $s) {
             $detail = fetch_details('services', ['id' => $s['service_id']], ['id', 'user_id', 'approved_by_admin', 'at_store', 'at_doorstep'])[0];
-            $p_detail = fetch_details('partner_details', ['partner_id' => $s['user_id']], ['id', 'at_store', 'at_doorstep', 'need_approval_for_the_service'])[0];
+            $p_detail = fetch_details('partner_details', ['partner_id' => $s['selected_provider_id']], ['id', 'at_store', 'at_doorstep', 'need_approval_for_the_service'])[0];
             if (($detail['at_store'] != $p_detail['at_store']) && ($detail['at_doorstep'] || $detail['at_doorstep'])) {
                 unset($service_record[$key]);
-                $cart_builder->delete(['service_id' => $detail['id']]);
+                if ($reorder !== 'yes') {
+                    $cart_builder->delete(['id' => $s['cart_id'], 'user_id' => $user_id]);
+                }
             }
-            $is_already_subscribe = fetch_details('partner_subscriptions', ['partner_id' => $detail['user_id'], 'status' => 'active']);
+            $is_already_subscribe = fetch_details('partner_subscriptions', ['partner_id' => $s['selected_provider_id'], 'status' => 'active']);
             if ($p_detail['need_approval_for_the_service'] == 1) {
                 if ($detail['approved_by_admin'] != 1 || empty($is_already_subscribe)) {
                     unset($service_record[$key]);
-                    $cart_builder->delete(['service_id' => $detail['id']]);
+                    if ($reorder !== 'yes') {
+                        $cart_builder->delete(['id' => $s['cart_id'], 'user_id' => $user_id]);
+                    }
                 }
             }
         }
@@ -4170,7 +4176,8 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
                         ->select('SUM(IF(s.discounted_price  > 0 , (s.discounted_price * os.quantity) , (s.price * os.quantity))) as subtotal,
                     SUM(os.quantity) as total_quantity,pd.visiting_charges as visiting_charges,SUM(s.duration * os.quantity) as total_duration,pd.at_store,pd.at_doorstep,pd.advance_booking_days as advance_booking_days,pd.company_name as company_name')
                         ->join('services s', 'os.service_id=s.id', 'left')
-                        ->join('partner_details pd', 'pd.partner_id=s.user_id')
+                        ->join('orders o', 'o.id=os.order_id', 'left')
+                        ->join('partner_details pd', 'pd.partner_id=o.partner_id')
                         ->where('os.order_id', $order_id)
                         ->whereIn('s.id', $s)->get()->getResultArray();
                 } else {
@@ -4179,7 +4186,7 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
                         ->select('SUM(IF(s.discounted_price  > 0 , (s.discounted_price * c.qty) , (s.price * c.qty))) as subtotal,
                    SUM(c.qty) as total_quantity,pd.visiting_charges as visiting_charges,SUM(s.duration * c.qty) as total_duration,pd.at_store,pd.at_doorstep,pd.advance_booking_days as advance_booking_days,pd.company_name as company_name')
                         ->join('cart c', 'c.service_id = s.id')
-                        ->join('partner_details pd', 'pd.partner_id=s.user_id')
+                        ->join('partner_details pd', 'pd.partner_id = COALESCE(NULLIF(c.provider_id, 0), s.user_id)', 'inner', false)
                         ->where('c.user_id', $user_id)
                         ->whereIn('s.id', $s)->get()->getResultArray();
                 }
@@ -4269,11 +4276,13 @@ function fetch_cart($from_app = false, int $user_id = 0, string $search = '', $l
             $data['data'] = $rows;
             $providers = [];
             if (!empty($s)) {
-                $provider_data = $db->table('services s');
-                $providers = $provider_data
+                $providerIds = array_values(array_unique(array_map(
+                    static fn (array $service): int => (int) $service['selected_provider_id'],
+                    $service_record
+                )));
+                $providers = $db->table('users u')
                     ->select('u.username as provider_names, u.id as provider_id')
-                    ->join('users u', 'u.id = s.user_id')
-                    ->whereIn('s.id', $s)->get()->getResultArray();
+                    ->whereIn('u.id', $providerIds)->get()->getResultArray();
             }
             $pds = [];
             $pid = [];
@@ -10082,7 +10091,7 @@ if (!function_exists('validate_order_status')) {
 
         $db = \Config\Database::connect();
         $active_status1 = $db->table('orders')
-            ->select('status,payment_method,user_id,otp,final_total,total_additional_charge,payment_status_of_additional_charge,payment_method_of_additional_charge')
+            ->select('status,payment_method,payment_timing,payment_status,user_id,otp,final_total,total_additional_charge,payment_status_of_additional_charge,payment_method_of_additional_charge')
             ->where('id', $order_id)
             ->get()
             ->getResultArray();
@@ -10132,6 +10141,13 @@ if (!function_exists('validate_order_status')) {
 
         // ── completed ─────────────────────────────────────────────────────────
         if ($status === 'completed') {
+            if (
+                ($active_status1[0]['payment_timing'] ?? '') === 'pay_on_service'
+                && (int) ($active_status1[0]['payment_status'] ?? 0) !== 1
+            ) {
+                return _order_status_error(labels('online_payment_required_before_completion', 'Booking cannot be completed until the customer pays online.'));
+            }
+
             // payment_status_of_additional_charge is NULL until a payment attempt is made
             // (booking_ended only sets total_additional_charge/additional_charges) — treat
             // NULL the same as '' / '0' (unpaid), not just the two string states.

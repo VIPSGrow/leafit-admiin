@@ -265,6 +265,40 @@ class OrdersApiController extends BaseController
             }
             $promo_code = $this->request->getVar('promo_code_id');
             $payment_method = $this->request->getVar('payment_method');
+            $payment_timing = trim((string) ($this->request->getVar('payment_timing') ?? ''));
+            if (!in_array($payment_timing, ['', 'pay_now', 'pay_on_service'], true)) {
+                return response_helper(labels(INVALID_REQUEST, 'Invalid payment timing'), true);
+            }
+            if (
+                ($payment_timing === 'pay_on_service' && $payment_method !== 'cod')
+                || ($payment_timing === 'pay_now' && $payment_method === 'cod')
+            ) {
+                return response_helper(labels(INVALID_REQUEST, 'Choose an online payment method for the selected payment timing'), true);
+            }
+            if (
+                $payment_timing === 'pay_now'
+                && !in_array($payment_method, ['razorpay', 'stripe', 'paypal', 'cashfree', 'paystack', 'flutterwave', 'xendit'], true)
+            ) {
+                return response_helper(labels(INVALID_REQUEST, 'Choose a supported online payment method'), true);
+            }
+            if ($payment_timing !== '') {
+                $paymentSettings = get_settings('payment_gateways_settings', true);
+                if (empty($paymentSettings['payment_gateway_setting'])) {
+                    return response_helper(labels('online_payment_unavailable', 'Online payments are not currently available.'), true);
+                }
+                if ($payment_timing === 'pay_on_service') {
+                    if (empty($paymentSettings['cod_setting'])) {
+                        return response_helper(labels('pay_on_service_unavailable', 'Pay on Service is not available for this booking.'), true);
+                    }
+                    if (
+                        empty($this->request->getPost('order_id'))
+                        && empty($this->request->getPost('custom_job_request_id'))
+                        && empty($cart_data['is_pay_later_allowed'])
+                    ) {
+                        return response_helper(labels('pay_on_service_unavailable', 'Pay on Service is not available for this booking.'), true);
+                    }
+                }
+            }
             $address_id = ($at_store == 1) ? 0 : $this->request->getVar('address_id');
 
             $status = "awaiting";
@@ -335,8 +369,37 @@ class OrdersApiController extends BaseController
                 $duartion = $custom_job_data[0]['duration'];
             } else {
                 $qtys = explode(',', $quantity ?? '');
-                $service_data = fetch_details('services', [], '', '', '', '', '', 'id', $ids);
-                $partner_id = $service_data[0]['user_id'];
+                if (empty($this->request->getPost('order_id'))) {
+                    $cartProviderIds = array_values(array_unique(array_map(
+                        static fn (array $item): int => (int) ($item['provider_id'] ?? $item['servic_details']['provider_id'] ?? 0),
+                        $cart_data['data']
+                    )));
+                    if (count($cartProviderIds) !== 1 || $cartProviderIds[0] <= 0) {
+                        return response_helper(labels('CART_PROVIDER_MISMATCH', 'All cart items must be assigned to one provider'), true);
+                    }
+
+                    $partner_id = $cartProviderIds[0];
+                    $serviceModel = new \App\Models\Service_model();
+                    foreach ($cart_data['data'] as $cartItem) {
+                        $cartServiceId = (int) ($cartItem['service_id'] ?? 0);
+                        if (!in_array($partner_id, $serviceModel->getProviderIdsForService($cartServiceId), true)) {
+                            return response_helper(labels('PROVIDER_NOT_ASSIGNED_TO_SERVICE', 'Selected provider is not available for a cart service'), true);
+                        }
+                    }
+                    if (!$serviceModel->areApprovedProviders([$partner_id])) {
+                        return response_helper(labels('PROVIDER_NOT_AVAILABLE', 'Selected provider is not available'), true);
+                    }
+                } else {
+                    $existingOrder = fetch_details(
+                        'orders',
+                        ['id' => $this->request->getPost('order_id'), 'user_id' => $this->user_details['id']],
+                        ['partner_id']
+                    );
+                    if (empty($existingOrder)) {
+                        return response_helper(labels('ORDER_NOT_FOUND', 'Order not found'), true);
+                    }
+                    $partner_id = (int) $existingOrder[0]['partner_id'];
+                }
                 $current_date = date('Y-m-d');
                 $service_total_duration = 0;
                 $service_duration = 0;
@@ -466,6 +529,7 @@ class OrdersApiController extends BaseController
                         'city' => $city_id,
                         'total' => $gross_total,
                         'payment_method' => $payment_method,
+                        'payment_timing' => $payment_timing !== '' ? $payment_timing : null,
                         'address_id' => isset($address_id) ? $address_id : "0",
                         'visiting_charges' => $visiting_charges,
                         'address' => isset($finaladdress) ? $finaladdress : "",
@@ -517,6 +581,7 @@ class OrdersApiController extends BaseController
                         'city' => $city_id,
                         'total' => $gross_total,
                         'payment_method' => $payment_method,
+                        'payment_timing' => $payment_timing !== '' ? $payment_timing : null,
                         'address_id' => isset($address_id) ? $address_id : "",
                         'visiting_charges' => $visiting_charges,
                         'address' => isset($finaladdress) ? $finaladdress : "",
@@ -1023,6 +1088,15 @@ class OrdersApiController extends BaseController
             $settings = get_settings('payment_gateways_settings', true);
             if (!empty($order_detail) && !empty($settings)) {
                 $is_additional_charge = $this->request->getVar('is_additional_charge') == 1;
+                $attemptError = $this->preparePayOnServiceGatewayAttempt(
+                    (int) $order_id,
+                    (int) ($this->user_details['id'] ?? 0),
+                    'razorpay',
+                    $is_additional_charge
+                );
+                if ($attemptError !== null) {
+                    return $this->response->setJSON(['error' => true, 'message' => $attemptError, 'data' => []]);
+                }
                 $pending_id = '';
                 if ($is_additional_charge) {
                     // Source of truth for additional-charge amount = the pending transactions row
@@ -1206,6 +1280,15 @@ class OrdersApiController extends BaseController
             }
 
             $is_additional_charge = $this->request->getVar('is_additional_charge') == 1;
+            $attemptError = $this->preparePayOnServiceGatewayAttempt(
+                $order_id,
+                (int) ($this->user_details['id'] ?? 0),
+                'cashfree',
+                $is_additional_charge
+            );
+            if ($attemptError !== null) {
+                return $this->response->setJSON(['error' => true, 'message' => $attemptError, 'data' => []]);
+            }
             $pending_additional_id = null;
 
             if ($is_additional_charge) {
@@ -1592,6 +1675,15 @@ class OrdersApiController extends BaseController
             // Decide amount
             // =========================
             $is_additional_charge = !empty($transaction_id);
+            $attemptError = $this->preparePayOnServiceGatewayAttempt(
+                $order_id,
+                (int) ($this->user_details['id'] ?? 0),
+                'stripe',
+                $is_additional_charge
+            );
+            if ($attemptError !== null) {
+                return $this->response->setJSON(['error' => true, 'message' => $attemptError, 'data' => []]);
+            }
             $pending_id = '';
 
             if ($is_additional_charge) {
@@ -2119,6 +2211,16 @@ class OrdersApiController extends BaseController
         }
 
         $user_id = (int) ($order[0]['user_id'] ?? 0);
+        $attemptError = $this->preparePayOnServiceGatewayAttempt(
+            $order_id,
+            (int) ($this->user_details['id'] ?? 0),
+            'paypal',
+            $additional_charge_txn_id !== null
+        );
+        if ($attemptError !== null) {
+            log_message('warning', '[PAYPAL] Unable to create checkout for order=' . $order_id . ': ' . $attemptError);
+            return '';
+        }
         $partner_id = (int) ($order[0]['partner_id'] ?? 0);
         $currency = (string) ($order[0]['currency_code'] ?? '');
         $email = (string) ($this->user_details['email'] ?? '');
@@ -2478,6 +2580,28 @@ class OrdersApiController extends BaseController
                 }
             }
 
+            $is_additional_charge = $type === 'additional_charges' || !empty($additional_charges_transaction_id);
+            $attemptError = $this->preparePayOnServiceGatewayAttempt(
+                (int) $order_id,
+                (int) $user_id,
+                'paystack',
+                $is_additional_charge
+            );
+            if ($attemptError !== null) {
+                log_message('warning', '[PAYSTACK] Unable to create checkout for order=' . $order_id . ': ' . $attemptError);
+                return '';
+            }
+
+            if (!$is_additional_charge) {
+                $orderForPayment = fetch_details('orders', ['id' => $order_id, 'user_id' => $user_id]);
+                if (empty($orderForPayment)) {
+                    return '';
+                }
+                if (($orderForPayment[0]['payment_timing'] ?? '') === 'pay_on_service') {
+                    $amount = (float) ($orderForPayment[0]['final_total'] ?? 0);
+                }
+            }
+
             $user_data = fetch_details('users', ['id' => $user_id])[0];
             $paystack = new Paystack();
             $paystack_credentials = $paystack->get_credentials();
@@ -2619,7 +2743,10 @@ class OrdersApiController extends BaseController
                     && (((int) ($order_row[0]['payment_status'] ?? 0)) === 2
                         || ($order_row[0]['status'] ?? '') === 'cancelled');
 
-                if (!$already_cancelled) {
+                $paymentService = new \App\Services\Payments\PayOnServicePaymentService();
+                if ($paymentService->isDeferred($order_row[0] ?? [])) {
+                    $paymentService->markGatewayFailure((int) $cancelled_order_id, 'paystack');
+                } elseif (!$already_cancelled) {
                     update_details(['payment_status' => 2, 'status' => 'cancelled'], ['id' => $cancelled_order_id], 'orders');
                 }
 
@@ -2717,6 +2844,15 @@ class OrdersApiController extends BaseController
                 ? (int) $_GET['additional_charges_transaction_id']
                 : 0;
             $is_additional_charge = $additional_charges_transaction_id > 0;
+            $attemptError = $this->preparePayOnServiceGatewayAttempt(
+                $order_id,
+                $user_id,
+                'flutterwave',
+                $is_additional_charge
+            );
+            if ($attemptError !== null) {
+                return $this->response->setJSON(['error' => true, 'message' => $attemptError, 'data' => []]);
+            }
 
             $pending_id = 0;
             $server_amount = 0.0;
@@ -2957,7 +3093,10 @@ class OrdersApiController extends BaseController
             } else {
                 // Handle failed payment
                 if (!empty($order_id)) {
-                    update_details(['payment_status' => 2, 'status' => 'cancelled'], ['id' => $order_id], 'orders');
+                    $paymentService = new \App\Services\Payments\PayOnServicePaymentService();
+                    if (!$paymentService->markGatewayFailure((int) $order_id, 'xendit')) {
+                        update_details(['payment_status' => 2, 'status' => 'cancelled'], ['id' => $order_id], 'orders');
+                    }
                 }
 
                 $response = [
@@ -2984,6 +3123,17 @@ class OrdersApiController extends BaseController
     private function xendit_transaction_webview($user_id, $order_id, $amount, $partner_id, $type, $additional_charges_transaction_id = null)
     {
         try {
+
+            $attemptError = $this->preparePayOnServiceGatewayAttempt(
+                (int) $order_id,
+                (int) $user_id,
+                'xendit',
+                $type === 'additional_charges'
+            );
+            if ($attemptError !== null) {
+                log_message('warning', '[XENDIT] Unable to create invoice for order=' . $order_id . ': ' . $attemptError);
+                return false;
+            }
 
             $user = fetch_details('users', ['id' => $user_id]);
             if (empty($user)) {
@@ -3113,6 +3263,21 @@ class OrdersApiController extends BaseController
                 'data' => []
             ]);
         }
+    }
+
+    private function preparePayOnServiceGatewayAttempt(int $orderId, int $userId, string $gateway, bool $isAdditionalCharge = false): ?string
+    {
+        $paymentService = new \App\Services\Payments\PayOnServicePaymentService();
+        $order = fetch_details('orders', ['id' => $orderId, 'user_id' => $userId]);
+        if (empty($order)) {
+            return labels(ORDER_NOT_FOUND, 'Order not found');
+        }
+
+        if ($paymentService->isDeferred($order[0]) && $isAdditionalCharge) {
+            return labels('additional_charge_included_in_booking_payment', 'Additional charges must be paid together with the booking balance.');
+        }
+
+        return $paymentService->prepareGatewayAttempt($orderId, $userId, $gateway);
     }
 
     public function get_live_tracking_data()

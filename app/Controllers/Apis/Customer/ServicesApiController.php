@@ -136,6 +136,12 @@ class ServicesApiController extends BaseController
                 // Apply translations to services data
                 $data['data'] = apply_translations_to_services_for_api($data['data']);
 
+                $selectedProviderId = $providerFilterId;
+                foreach ($data['data'] as &$item) {
+                    $item['provider_id'] = (string) ($selectedProviderId ?? $item['user_id'] ?? $item['partner_id'] ?? '');
+                }
+                unset($item);
+
                 // Ensure is_Available_at_location is always a string ("0" or "1")
                 // This ensures consistency even if the model returns it as an integer
                 foreach ($data['data'] as &$item) {

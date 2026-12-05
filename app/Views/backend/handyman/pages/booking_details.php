@@ -548,7 +548,7 @@ $workStartedProof = !empty($booking['work_started_proof']) ? json_decode($bookin
                     </li>
                     <li class="list-group-item d-flex justify-content-between px-4">
                         <span class="text-muted"><?= labels('payment_method', 'Payment Method') ?></span>
-                        <span><?= esc(strtoupper(labels($booking['payment_method']) ?? '-')) ?></span>
+                        <span><?= ($booking['payment_timing'] ?? '') === 'pay_on_service' ? labels('pay_online_after_service', 'Pay Online After Service') : esc(strtoupper(labels($booking['payment_method']) ?? '-')) ?></span>
                     </li>
                     <li class="list-group-item d-flex justify-content-between px-4">
                         <span class="text-muted"><?= labels('payment_status', 'Payment Status') ?></span>
@@ -570,7 +570,7 @@ $workStartedProof = !empty($booking['work_started_proof']) ? json_decode($bookin
                             <span
                                 class="text-muted"><?= labels('payment_method_of_additional_charge', 'Payment Method Of Additional Charges') ?></span>
                             <span>
-                                <?= !empty($booking['payment_method_of_additional_charge']) ? ($booking['payment_method_of_additional_charge'] === 'cod' ? labels('pay_on_service', 'Pay On Service') : esc(strtoupper($booking['payment_method_of_additional_charge']))) : '-' ?>
+                                <?= ($booking['payment_timing'] ?? '') === 'pay_on_service' ? labels('included_in_online_payment', 'Included in final online payment') : (!empty($booking['payment_method_of_additional_charge']) ? ($booking['payment_method_of_additional_charge'] === 'cod' ? labels('pay_on_service', 'Pay On Service') : esc(strtoupper($booking['payment_method_of_additional_charge']))) : '-') ?>
                             </span>
                         </li>
                         <li class="list-group-item d-flex justify-content-between px-4">

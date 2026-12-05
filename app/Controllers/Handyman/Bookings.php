@@ -32,7 +32,7 @@ class Bookings extends Handyman
 
         $ordersModel = model(Orders_model::class);
         $booking = $ordersModel
-            ->select('orders.id, orders.status, orders.address_id, orders.date_of_service, orders.starting_time, orders.ending_time, orders.address, orders.remarks, orders.final_total, orders.total, orders.visiting_charges, orders.promo_discount, orders.payment_method, orders.work_started_proof, orders.work_completed_proof, orders.additional_charges, orders.total_additional_charge, orders.payment_status_of_additional_charge, orders.payment_method_of_additional_charge, t.status AS payment_status, u.username AS customer_name, u.phone AS customer_phone, u.country_code AS customer_country_code, u.email AS customer_email, bh.status AS handyman_status, bh.rejected_reason, bh.is_lead, pd.address AS provider_address')
+            ->select('orders.id, orders.status, orders.address_id, orders.date_of_service, orders.starting_time, orders.ending_time, orders.address, orders.remarks, orders.final_total, orders.total, orders.visiting_charges, orders.promo_discount, orders.payment_method, orders.payment_timing, orders.work_started_proof, orders.work_completed_proof, orders.additional_charges, orders.total_additional_charge, orders.payment_status_of_additional_charge, orders.payment_method_of_additional_charge, t.status AS payment_status, u.username AS customer_name, u.phone AS customer_phone, u.country_code AS customer_country_code, u.email AS customer_email, bh.status AS handyman_status, bh.rejected_reason, bh.is_lead, pd.address AS provider_address')
             ->join('users u', 'u.id = orders.user_id', 'left')
             ->join('booking_handymen bh', 'bh.order_id = orders.id AND bh.handyman_id = ' . $handymanId, 'inner')
             ->join('transactions t', "t.order_id = orders.id AND t.transaction_type = 'transaction'", 'left')
@@ -128,7 +128,7 @@ class Bookings extends Handyman
         $ordersModel = model(Orders_model::class);
         $transactionModel = model(Transaction_model::class);
 
-        $order = $ordersModel->select('payment_method, address_id')->where('id', $orderId)->first();
+        $order = $ordersModel->select('payment_method, payment_timing, address_id')->where('id', $orderId)->first();
         if (!empty($order) && ($order['payment_method'] ?? '') !== 'cod') {
             $transaction = $transactionModel
                 ->select('status')
@@ -255,7 +255,7 @@ class Bookings extends Handyman
 
         $ordersModel = model(Orders_model::class);
         $booking = $ordersModel
-            ->select('orders.status, orders.address_id, orders.payment_method, orders.work_started_proof, orders.work_completed_proof, orders.total_additional_charge, orders.payment_status_of_additional_charge, orders.payment_method_of_additional_charge, t.status AS payment_status, bh.status AS handyman_status, bh.rejected_reason, bh.is_lead')
+            ->select('orders.status, orders.address_id, orders.payment_method, orders.payment_timing, orders.work_started_proof, orders.work_completed_proof, orders.total_additional_charge, orders.payment_status_of_additional_charge, orders.payment_method_of_additional_charge, t.status AS payment_status, bh.status AS handyman_status, bh.rejected_reason, bh.is_lead')
             ->join('booking_handymen bh', 'bh.order_id = orders.id AND bh.handyman_id = ' . $handymanId, 'inner')
             ->join('transactions t', "t.order_id = orders.id AND t.transaction_type = 'transaction'", 'left')
             ->where('orders.id', $id)

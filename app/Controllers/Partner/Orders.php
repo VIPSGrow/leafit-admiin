@@ -559,7 +559,7 @@ class Orders extends Partner
                 $selected_time = $this->request->getPost('reschedule');
                 $otp = $this->request->getPost('otp');
                 $uploadedFiles = $this->request->getFiles();
-                $orderRow = $ordersModel->select('partner_id, payment_method')->where('id', $order_id)->first();
+                $orderRow = $ordersModel->select('partner_id, payment_method, payment_timing')->where('id', $order_id)->first();
                 $partner_id = $orderRow['partner_id'];
 
 

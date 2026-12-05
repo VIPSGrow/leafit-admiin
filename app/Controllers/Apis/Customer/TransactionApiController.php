@@ -89,6 +89,27 @@ class TransactionApiController extends BaseController
             if ($this->request->getVar('is_additional_charge') == "1") {
                 $transaction_id = $this->request->getVar('transaction_id');
                 $payment_method = $this->request->getVar('payment_method');
+                if (strtolower((string) $payment_method) === 'cod') {
+                    return $this->response->setJSON([
+                        'error' => true,
+                        'message' => labels('additional_charge_online_payment_required', 'Additional charges must be paid online.'),
+                        'data' => [],
+                    ]);
+                }
+                if (!in_array(strtolower((string) $payment_method), ['razorpay', 'stripe', 'paypal', 'cashfree', 'paystack', 'flutterwave', 'xendit'], true)) {
+                    return $this->response->setJSON([
+                        'error' => true,
+                        'message' => labels('supported_online_payment_required', 'Choose a supported online payment method.'),
+                        'data' => [],
+                    ]);
+                }
+                if (($order[0]['payment_timing'] ?? '') === 'pay_on_service') {
+                    return $this->response->setJSON([
+                        'error' => true,
+                        'message' => labels('additional_charge_included_in_booking_payment', 'Additional charges are included in the booking payment.'),
+                        'data' => [],
+                    ]);
+                }
                 // Amount = caller's intent (this payment), falling back to the order's
                 // total_additional_charge when caller did not pass one. This row is the
                 // source of truth the webhook validates against.
@@ -212,13 +233,11 @@ class TransactionApiController extends BaseController
                 $fetch_transaction = !empty($t_id) ? fetch_details('transactions', ['id' => $t_id]) : [];
                 if ($this->request->getVar('is_additional_charge') == 1) {
                     $payment_method = $this->request->getVar('payment_method');
-                    if (in_array($payment_method, ['paystack', 'paypal', 'flutterwave', 'xendit'], true)) {
-                        update_details(
-                            ['payment_method_of_additional_charge' => $payment_method],
-                            ['id' => $order_id],
-                            'orders'
-                        );
-                    }
+                    update_details(
+                        ['payment_method_of_additional_charge' => strtolower((string) $payment_method)],
+                        ['id' => $order_id],
+                        'orders'
+                    );
                     if ($payment_method == "paystack") {
                         $platform = $this->request->getVar('order_from');
                         $response['paystack_link'] = ($platform == 'app') ? $this->paystack_transaction_webview($this->user_details['id'], $order_id, $order[0]['total_additional_charge'], $order[0]['partner_id'], 'additional_charges', $platform, $t_id) : base_url() . '/api/v1/paystack_transaction_webview?user_id=' . $this->user_details['id'] . '&order_id=' . $order_id . '&additional_charges_transaction_id=' . $t_id . '&amount=' . (number_format(strval($order[0]['total_additional_charge']), 2)) . '';
@@ -303,6 +322,11 @@ class TransactionApiController extends BaseController
                         } else {
                             handleSuccessfulTransaction($transaction, $order, $order_id, $this->user_details['id']);
                         }
+                    } elseif (($order[0]['payment_timing'] ?? '') === 'pay_on_service') {
+                        (new \App\Services\Payments\PayOnServicePaymentService())->markGatewayFailure(
+                            $order_id,
+                            (string) ($this->request->getVar('payment_method') ?? '')
+                        );
                     } else {
                         handleFailedTransaction($transaction, $order, $order_id, $this->user_details['id']);
                     }

@@ -316,7 +316,7 @@ $base_url = base_url();
                                                 class="text-muted text-uppercase font-weight-bold d-block"><?= labels('payment_method', 'Payment Method') ?></small>
                                             <div class="d-flex align-items-center flex-wrap">
                                                 <span class="font-weight-bold text-dark">
-                                                    <?= !empty($order_details['payment_method']) ? (($order_details['payment_method'] == "cod") ? labels('pay_on_service', 'Pay On Service') : labels(strtolower($order_details['payment_method']), $order_details['payment_method'])) : labels('no_data_found', 'No data found') ?>
+                                                    <?= ($order_details['payment_timing'] ?? '') === 'pay_on_service' ? labels('pay_online_after_service', 'Pay Online After Service') : (!empty($order_details['payment_method']) ? (($order_details['payment_method'] == "cod") ? labels('pay_on_service', 'Pay On Service') : labels(strtolower($order_details['payment_method']), $order_details['payment_method'])) : labels('no_data_found', 'No data found')) ?>
                                                 </span>
                                                 <?php $ps = $order_details['payment_status'] ?? '';
                                                 if ($ps === 'success'): ?>
@@ -351,7 +351,7 @@ $base_url = base_url();
                                         <small
                                             class="text-muted text-uppercase font-weight-bold d-block"><?= labels('payment_method_of_additional_charge', 'Payment Method Of Additional Charges') ?></small>
                                         <span class="font-weight-bold text-dark">
-                                            <?= !empty($order_details['payment_method_of_additional_charge']) ? (($order_details['payment_method_of_additional_charge'] == "cod") ? "Pay On Service" : labels(strtolower($order_details['payment_method_of_additional_charge']), $order_details['payment_method_of_additional_charge'])) : "-" ?>
+                                            <?= ($order_details['payment_timing'] ?? '') === 'pay_on_service' ? labels('included_in_online_payment', 'Included in final online payment') : (!empty($order_details['payment_method_of_additional_charge']) ? (($order_details['payment_method_of_additional_charge'] == "cod") ? "Pay On Service" : labels(strtolower($order_details['payment_method_of_additional_charge']), $order_details['payment_method_of_additional_charge'])) : "-") ?>
                                         </span>
                                     </div>
                                     <div class="col-md-4 mb-2 mb-md-0">

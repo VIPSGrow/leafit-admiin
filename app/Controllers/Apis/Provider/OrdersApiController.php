@@ -289,7 +289,7 @@ class OrdersApiController extends BaseController
             $orders_model = new Orders_model();
             $transactionModel = new Transaction_model();
 
-            $orderMeta = $orders_model->select('payment_method')->where('id', $order_id)->first();
+            $orderMeta = $orders_model->select('payment_method, payment_timing')->where('id', $order_id)->first();
             if (($orderMeta['payment_method'] ?? '') !== 'cod') {
                 $transaction = $transactionModel->where('order_id', $order_id)
                     ->orderBy('created_at', 'DESC')

@@ -240,6 +240,13 @@ class CartApiController extends BaseController
                             'greater_than'  => labels(QUANTITY_MUST_BE_GREATER_THAN_0, 'Quantity must be greater than 0'),
                         ],
                     ],
+                    'provider_id' => [
+                        'rules' => 'permit_empty|numeric|greater_than[0]',
+                        'errors' => [
+                            'numeric'      => labels('PROVIDER_ID_MUST_BE_A_NUMBER', 'Provider ID must be a number'),
+                            'greater_than' => labels('PROVIDER_ID_MUST_BE_A_NUMBER', 'Provider ID must be a positive number'),
+                        ],
+                    ],
                     'is_saved_for_later' => [
                         'rules' => 'permit_empty|numeric',
                         'errors' => [
@@ -257,25 +264,52 @@ class CartApiController extends BaseController
                 ];
                 return $this->response->setJSON($response);
             }
-            $service = fetch_details('services', ['id' => $this->request->getPost('service_id')], ['max_quantity_allowed']);
+            $serviceId = (int) $this->request->getPost('service_id');
+            $service = fetch_details('services', ['id' => $serviceId], ['id', 'user_id', 'max_quantity_allowed']);
             if (empty($service)) {
                 return response_helper(labels(SERVICE_NOT_FOUND, 'service not found'));
             }
             if ($service[0]['max_quantity_allowed'] < $this->request->getPost('qty')) {
                 return response_helper(labels(MAX_QUANTITY_ALLOWED, 'max quanity allowed ' . $service[0]['max_quantity_allowed']));
             }
-            $current_service_id = $this->request->getPost('service_id');
-            $get_service_id = fetch_details('services', ['id' => $current_service_id]);
-            $has_booked_before = fetch_details('cart', ['user_id' => $this->user_details['id']], ['id', 'service_id']);
-            $cart_data = fetch_details('cart', ['service_id' => $this->request->getPost('service_id'), 'user_id' => $this->user_details['id']], ['id', 'is_saved_for_later']);
-            if (exists(['service_id' => $this->request->getPost('service_id'), 'user_id' => $this->user_details['id']], 'cart')) {
+            $serviceModel = new \App\Models\Service_model();
+            $assignedProviderIds = $serviceModel->getProviderIdsForService($serviceId);
+            $providerIdInput = trim((string) $this->request->getPost('provider_id'));
+            $serviceOwnerId = (int) $service[0]['user_id'];
+
+            if ($providerIdInput === '') {
+                if (in_array($serviceOwnerId, $assignedProviderIds, true)) {
+                    $providerId = $serviceOwnerId;
+                } elseif (count($assignedProviderIds) === 1) {
+                    $providerId = (int) $assignedProviderIds[0];
+                } else {
+                    return response_helper(labels('PROVIDER_ID_REQUIRED_FOR_ASSIGNED_SERVICE', 'Select a provider for this service'), true);
+                }
+            } else {
+                $providerId = (int) $providerIdInput;
+            }
+
+            if (
+                !in_array($providerId, $assignedProviderIds, true)
+                || !$serviceModel->areApprovedProviders([$providerId])
+            ) {
+                return response_helper(labels('PROVIDER_NOT_ASSIGNED_TO_SERVICE', 'Selected provider is not available for this service'), true);
+            }
+
+            $has_booked_before = fetch_details('cart', ['user_id' => $this->user_details['id']], ['id', 'service_id', 'provider_id']);
+            $cart_data = fetch_details(
+                'cart',
+                ['service_id' => $serviceId, 'provider_id' => $providerId, 'user_id' => $this->user_details['id']],
+                ['id', 'is_saved_for_later']
+            );
+            if (!empty($cart_data)) {
                 if (update_details(
                     [
                         'qty' => $this->request->getPost('qty'),
                         'is_saved_for_later' => ($this->request->getPost('is_saved_for_later') == '') ? $cart_data[0]['is_saved_for_later']
                             : $this->request->getPost('is_saved_for_later'),
                     ],
-                    ['service_id' => $this->request->getPost('service_id'), 'user_id' => $this->user_details['id']],
+                    ['service_id' => $serviceId, 'provider_id' => $providerId, 'user_id' => $this->user_details['id']],
                     'cart'
                 )) {
                     $error = false;
@@ -301,16 +335,12 @@ class CartApiController extends BaseController
                 }
             } else {
                 if (sizeof($has_booked_before) > 0) {
-                    $current_partner_id = $get_service_id[0]['user_id'];
-                    $pervious_service_id = $has_booked_before[0]['service_id'];
-                    $pervious_user_id = fetch_details('services', ['id' => $pervious_service_id], ['user_id']);
-                    if (empty($pervious_user_id)) {
-                        $pervious_user_id = 0;
-                    } else {
-                        $pervious_user_id = fetch_details('services', ['id' => $pervious_service_id], ['user_id'])[0]['user_id'];
-                    }
-                    if ($current_partner_id == $pervious_user_id) {
-                        if (insert_details(['service_id' => $this->request->getPost('service_id'), 'qty' => $this->request->getPost('qty'), 'is_saved_for_later' => ($this->request->getPost('is_saved_for_later' != '')) ? $this->request->getPost('is_saved_for_later') : 0, 'user_id' => $this->user_details['id']], 'cart')) {
+                    $cartProviderIds = array_values(array_unique(array_map(
+                        static fn (array $row): int => (int) ($row['provider_id'] ?? 0),
+                        $has_booked_before
+                    )));
+                    if (count($cartProviderIds) === 1 && $cartProviderIds[0] === $providerId) {
+                        if (insert_details(['service_id' => $serviceId, 'provider_id' => $providerId, 'qty' => $this->request->getPost('qty'), 'is_saved_for_later' => ($this->request->getPost('is_saved_for_later' != '')) ? $this->request->getPost('is_saved_for_later') : 0, 'user_id' => $this->user_details['id']], 'cart')) {
                             $error = false;
                             $message = labels(CART_ADDED_SUCCESSFULLY, 'cart added successfully');
                             $user_id = $this->user_details['id'];
@@ -335,7 +365,7 @@ class CartApiController extends BaseController
                     } else {
                         $user_id = $this->user_details['id'];
                         delete_details(['user_id' => $user_id], 'cart');
-                        insert_details(['service_id' => $this->request->getPost('service_id'), 'qty' => $this->request->getPost('qty'), 'is_saved_for_later' => ($this->request->getPost('is_saved_for_later' != '')) ? $this->request->getPost('is_saved_for_later') : 0, 'user_id' => $this->user_details['id']], 'cart');
+                        insert_details(['service_id' => $serviceId, 'provider_id' => $providerId, 'qty' => $this->request->getPost('qty'), 'is_saved_for_later' => ($this->request->getPost('is_saved_for_later' != '')) ? $this->request->getPost('is_saved_for_later') : 0, 'user_id' => $this->user_details['id']], 'cart');
                         $error = false;
                         $message = labels(CART_ADDED_SUCCESSFULLY, 'cart added successfully');
                         $cartData = get_cart_formatted_data($this->user_details['id'], '', 10, 0, '', '', '', $message, $error);
@@ -345,6 +375,7 @@ class CartApiController extends BaseController
                     if (insert_details(
                         [
                             'service_id' => $this->request->getPost('service_id'),
+                            'provider_id' => $providerId,
                             'qty' => $this->request->getPost('qty'),
                             'is_saved_for_later' => ($this->request->getPost('is_saved_for_later') != '') ? $this->request->getPost('is_saved_for_later') : '0',
                             'user_id' => $this->user_details['id'],
@@ -421,8 +452,12 @@ class CartApiController extends BaseController
                 $error = false;
                 $message = '';
                 foreach ($cart as $row) {
-                    $check_service_provider = fetch_details('services', ['id' => $row['service_id']], ['user_id']);
-                    if ($check_service_provider[0]['user_id'] != $providerid) {
+                    $selectedProviderId = (int) ($row['provider_id'] ?? 0);
+                    if ($selectedProviderId === 0) {
+                        $service = fetch_details('services', ['id' => $row['service_id']], ['user_id']);
+                        $selectedProviderId = (int) ($service[0]['user_id'] ?? 0);
+                    }
+                    if ($selectedProviderId != (int) $providerid) {
                         $is_provider = false;
                         $db = \Config\Database::connect();
                         $builder = $db->table('cart');

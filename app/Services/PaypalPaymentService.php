@@ -211,6 +211,8 @@ class PaypalPaymentService
         $user_id            = (int) ($order_data[0]['user_id'] ?? 0);
         $partner_id         = (int) ($order_data[0]['partner_id'] ?? 0);
         $order_already_paid = ((int) ($order_data[0]['payment_status'] ?? 0)) === 1;
+        $paymentService     = new \App\Services\Payments\PayOnServicePaymentService();
+        $isDeferredPayment  = $paymentService->isDeferred($order_data[0]);
         $stored_currency    = $this->resolveCurrency($expected_currency, $capture['currency']);
 
         $db = \Config\Database::connect();
@@ -228,8 +230,12 @@ class PaypalPaymentService
         );
 
         if (!$order_already_paid) {
-            update_details(['payment_status' => 1], ['id' => $order_id], 'orders');
-            update_custom_job_status($order_id, 'booked');
+            if (!$paymentService->markGatewaySuccess($order_id, 'paypal')) {
+                update_details(['payment_status' => 1], ['id' => $order_id], 'orders');
+            }
+            if (!$isDeferredPayment) {
+                update_custom_job_status($order_id, 'booked');
+            }
         }
 
         $db->transComplete();
@@ -243,7 +249,9 @@ class PaypalPaymentService
 
         if (!$order_already_paid) {
             delete_details(['user_id' => $user_id], 'cart');
-            $this->sendBookingNotifications($order_id, $user_id, $partner_id, $order_data);
+            if (!$isDeferredPayment) {
+                $this->sendBookingNotifications($order_id, $user_id, $partner_id, $order_data);
+            }
             $this->sendOnlinePaymentStatusNotification($order_id, $user_id, 'success', [
                 'amount'         => $capture['amount'],
                 'currency'       => $stored_currency,
@@ -300,7 +308,10 @@ class PaypalPaymentService
         );
 
         if (!$already_paid_flag) {
-            update_details(['payment_status_of_additional_charge' => '1'], ['id' => $order_id], 'orders');
+            update_details([
+                'payment_status_of_additional_charge' => '1',
+                'payment_method_of_additional_charge' => 'paypal',
+            ], ['id' => $order_id], 'orders');
         }
 
         $db->transComplete();
@@ -483,6 +494,8 @@ class PaypalPaymentService
 
         // Regular order failure.
         $order_data              = $order_id > 0 ? fetch_details('orders', ['id' => $order_id]) : [];
+        $paymentService          = new \App\Services\Payments\PayOnServicePaymentService();
+        $isDeferredPayment       = !empty($order_data) && $paymentService->isDeferred($order_data[0]);
         $order_already_paid      = !empty($order_data) && ((int) ($order_data[0]['payment_status'] ?? 0)) === 1;
         $order_already_cancelled = !empty($order_data)
             && (((int) ($order_data[0]['payment_status'] ?? 0)) === 2 || ($order_data[0]['status'] ?? '') === 'cancelled');
@@ -496,7 +509,9 @@ class PaypalPaymentService
             'transactions'
         );
 
-        if ($order_id > 0 && !$order_already_paid && !$order_already_cancelled) {
+        if ($isDeferredPayment) {
+            $paymentService->markGatewayFailure($order_id, 'paypal');
+        } elseif ($order_id > 0 && !$order_already_paid && !$order_already_cancelled) {
             update_details(['payment_status' => 2, 'status' => 'cancelled'], ['id' => $order_id], 'orders');
             update_custom_job_status($order_id, 'cancelled');
         }

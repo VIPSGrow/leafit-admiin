@@ -278,6 +278,8 @@ class CashfreeWebhook extends BaseController
         }
 
         $order_already_paid = ((int) ($ctx['order_data'][0]['payment_status'] ?? 0)) === 1;
+        $paymentService = new \App\Services\Payments\PayOnServicePaymentService();
+        $isDeferredPayment = $paymentService->isDeferred($ctx['order_data'][0]);
         $stored_currency    = $this->resolveStoredCurrency($expected_currency, $ctx['currency']);
 
         $db = \Config\Database::connect();
@@ -291,8 +293,12 @@ class CashfreeWebhook extends BaseController
         log_message('info', '[CASHFREE WEBHOOK] [success] txn=' . $existing['id'] . ' marked success. order=' . $ctx['order_id']);
 
         if (!$order_already_paid) {
-            update_details(['payment_status' => 1], ['id' => $ctx['order_id']], 'orders');
-            update_custom_job_status($ctx['order_id'], 'booked');
+            if (!$paymentService->markGatewaySuccess($ctx['order_id'], 'cashfree')) {
+                update_details(['payment_status' => 1], ['id' => $ctx['order_id']], 'orders');
+            }
+            if (!$isDeferredPayment) {
+                update_custom_job_status($ctx['order_id'], 'booked');
+            }
         }
 
         $db->transComplete();
@@ -304,7 +310,9 @@ class CashfreeWebhook extends BaseController
 
         if (!$order_already_paid) {
             delete_details(['user_id' => $ctx['user_id']], 'cart');
-            $this->send_booking_notifications($ctx['order_id'], $ctx['user_id'], $ctx['partner_id'], $ctx['order_data']);
+            if (!$isDeferredPayment) {
+                $this->send_booking_notifications($ctx['order_id'], $ctx['user_id'], $ctx['partner_id'], $ctx['order_data']);
+            }
             $this->send_online_payment_status_notification($ctx['order_id'], $ctx['user_id'], 'success', [
                 'amount'         => $ctx['amount'],
                 'currency'       => $stored_currency,
@@ -470,7 +478,11 @@ class CashfreeWebhook extends BaseController
         $db->transStart();
 
         // Never overwrite a paid order with failed.
-        if (!$order_already_paid && !$order_already_cancelled) {
+        $paymentService = new \App\Services\Payments\PayOnServicePaymentService();
+        $isDeferredPayment = !empty($ctx['order_data']) && $paymentService->isDeferred($ctx['order_data'][0]);
+        if ($isDeferredPayment) {
+            $paymentService->markGatewayFailure($ctx['order_id'], 'cashfree');
+        } elseif (!$order_already_paid && !$order_already_cancelled) {
             update_details(['payment_status' => 2, 'status' => 'cancelled'], ['id' => $ctx['order_id']], 'orders');
             update_custom_job_status($ctx['order_id'], 'cancelled');
         }
