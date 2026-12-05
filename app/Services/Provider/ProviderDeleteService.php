@@ -97,6 +97,18 @@ class ProviderDeleteService
             }
 
             // Tables without dedicated models — use query builder.
+            $ownedServices = $db->table('services')
+                ->select('id')
+                ->where('user_id', $partnerId)
+                ->get()
+                ->getResultArray();
+            if ($db->tableExists('service_providers')) {
+                $db->table('service_providers')->where('provider_id', $partnerId)->delete();
+                if (!empty($ownedServices)) {
+                    $ownedServiceIds = array_map('intval', array_column($ownedServices, 'id'));
+                    $db->table('service_providers')->whereIn('service_id', $ownedServiceIds)->delete();
+                }
+            }
             $db->table('services')->where('user_id', $partnerId)->delete();
             $db->table('partner_timings')->where('partner_id', $partnerId)->delete();
             $db->table('partner_custom_fields')->where('partner_id', $partnerId)->delete();

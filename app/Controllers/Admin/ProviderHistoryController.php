@@ -119,8 +119,35 @@ class ProviderHistoryController extends Admin
             $isCompleted = $status === 'completed' && !$isRefunded;
             $baseAmount = round((float) ($booking['final_total'] ?? 0) - round((float) ($booking['tax_amount'] ?? 0), 2) - $this->getAdditionalChargesTax($booking['additional_charges'] ?? null), 2);
             $isBasePaid = !$isRefunded && (string) ($booking['payment_status'] ?? '') === '1';
-            $onlineAmount = $isBasePaid && strtolower((string) ($booking['payment_method'] ?? '')) !== 'cod' ? $baseAmount : 0;
-            $cashAmount = $isBasePaid && strtolower((string) ($booking['payment_method'] ?? '')) === 'cod' ? $baseAmount : 0;
+            $basePaymentMethod = strtolower(trim((string) ($booking['payment_method'] ?? '')));
+            $additionalTax = $this->getAdditionalChargesTax($booking['additional_charges'] ?? null);
+            $serviceAmount = round(
+                (float) ($booking['final_total'] ?? 0)
+                    - (float) ($booking['total_additional_charge'] ?? 0)
+                    - $additionalTax,
+                2
+            );
+            $additionalAmount = round((float) ($booking['total_additional_charge'] ?? 0) + $additionalTax, 2);
+            $onlineAmount = 0.0;
+            $cashAmount = 0.0;
+            if ($isBasePaid) {
+                if ($basePaymentMethod === 'cod') {
+                    $cashAmount += $serviceAmount;
+                } else {
+                    $onlineAmount += $serviceAmount;
+                }
+            }
+            if (!$isRefunded && (string) ($booking['payment_status_of_additional_charge'] ?? '') === '1') {
+                $additionalPaymentMethod = strtolower(trim((string) ($booking['payment_method_of_additional_charge'] ?? '')));
+                if ($additionalPaymentMethod === '') {
+                    $additionalPaymentMethod = $basePaymentMethod;
+                }
+                if ($additionalPaymentMethod === 'cod') {
+                    $cashAmount += $additionalAmount;
+                } else {
+                    $onlineAmount += $additionalAmount;
+                }
+            }
             $grossAmount = $baseAmount;
             $commissionableAmount = $isCompleted ? $baseAmount : 0;
             $commissionAmount = round($commissionableAmount * (float) ($booking['admin_commission'] ?? 0) / 100, 2);
@@ -161,12 +188,7 @@ class ProviderHistoryController extends Admin
                 SUM(CASE WHEN status NOT IN ('completed', 'cancelled') THEN 1 ELSE 0 END) as pending,
                 SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed,
                 SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled,
-                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 THEN COALESCE(final_total, 0) - COALESCE(os_tax.tax, 0) ELSE 0 END) as base_total,
-                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 AND payment_status_of_additional_charge = '1' THEN COALESCE(total_additional_charge, 0) ELSE 0 END) as addon_total,
-                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 AND payment_status = '1' AND LOWER(COALESCE(payment_method, '')) <> 'cod' THEN COALESCE(final_total, 0) - COALESCE(os_tax.tax, 0) ELSE 0 END) as online_base,
-                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 AND payment_status = '1' AND LOWER(COALESCE(payment_method, '')) = 'cod' THEN COALESCE(final_total, 0) - COALESCE(os_tax.tax, 0) ELSE 0 END) as cash_base,
-                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 AND payment_status_of_additional_charge = '1' AND COALESCE(NULLIF(LOWER(TRIM(payment_method_of_additional_charge)), ''), LOWER(COALESCE(payment_method, '')), '') <> 'cod' THEN COALESCE(total_additional_charge, 0) ELSE 0 END) as online_addons,
-                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 AND payment_status_of_additional_charge = '1' AND COALESCE(NULLIF(LOWER(TRIM(payment_method_of_additional_charge)), ''), LOWER(COALESCE(payment_method, '')), '') = 'cod' THEN COALESCE(total_additional_charge, 0) ELSE 0 END) as cash_addons
+                SUM(CASE WHEN status = 'completed' AND COALESCE(isRefunded, 0) = 0 THEN COALESCE(final_total, 0) - COALESCE(os_tax.tax, 0) ELSE 0 END) as base_total
             ", false)
             ->join('(SELECT order_id, COALESCE(SUM(tax_amount * quantity), 0) as tax FROM order_services GROUP BY order_id) os_tax', 'os_tax.order_id = orders.id', 'left')
             ->where('partner_id', $providerId)
@@ -191,9 +213,10 @@ class ProviderHistoryController extends Admin
         }
         $adminCashReceived = (float) ($cashSettlementsBuilder->get()->getRowArray()['amount'] ?? 0);
 
-        // Subtract tax from additional_charges JSON (not captured in order_services tax)
+        // Additional-charge tax lives in JSON, separate from order_services tax.
         $additionalTaxBuilder = $this->db->table('orders')
-            ->select('additional_charges, payment_method')
+            ->select('additional_charges, payment_status, payment_method, payment_status_of_additional_charge, payment_method_of_additional_charge, total_additional_charge, final_total,
+                (SELECT COALESCE(SUM(os.tax_amount * os.quantity), 0) FROM order_services os WHERE os.order_id = orders.id) as service_tax')
             ->where('partner_id', $providerId)
             ->where('parent_id', null)
             ->where('status', 'completed')
@@ -206,27 +229,48 @@ class ProviderHistoryController extends Admin
         }
         $additionalChargeRows = $additionalTaxBuilder->get()->getResultArray();
         $totalAdditionalTax = 0.0;
-        $onlineAdditionalTax = 0.0;
-        $cashAdditionalTax = 0.0;
+        $onlineReceived = 0.0;
+        $cashCollected = 0.0;
+        $onlineReceivedNet = 0.0;
         foreach ($additionalChargeRows as $ar) {
-            $charges = json_decode($ar['additional_charges'] ?? '[]', true) ?? [];
-            $tax = 0.0;
-            foreach ($charges as $charge) {
-                $tax += (float) ($charge['tax_amount'] ?? 0);
-            }
+            $tax = $this->getAdditionalChargesTax($ar['additional_charges'] ?? null);
             $totalAdditionalTax += $tax;
-            if (strtolower((string) ($ar['payment_method'] ?? '')) !== 'cod') {
-                $onlineAdditionalTax += $tax;
-            } else {
-                $cashAdditionalTax += $tax;
+
+            $basePaymentMethod = strtolower(trim((string) ($ar['payment_method'] ?? '')));
+            $serviceAmount = round(
+                (float) ($ar['final_total'] ?? 0)
+                    - (float) ($ar['total_additional_charge'] ?? 0)
+                    - $tax,
+                2
+            );
+            $serviceNetAmount = round($serviceAmount - (float) ($ar['service_tax'] ?? 0), 2);
+            if ((string) ($ar['payment_status'] ?? '') === '1') {
+                if ($basePaymentMethod === 'cod') {
+                    $cashCollected += $serviceAmount;
+                } else {
+                    $onlineReceived += $serviceAmount;
+                    $onlineReceivedNet += $serviceNetAmount;
+                }
+            }
+
+            if ((string) ($ar['payment_status_of_additional_charge'] ?? '') === '1') {
+                $additionalPaymentMethod = strtolower(trim((string) ($ar['payment_method_of_additional_charge'] ?? '')));
+                if ($additionalPaymentMethod === '') {
+                    $additionalPaymentMethod = $basePaymentMethod;
+                }
+                $additionalAmount = round((float) ($ar['total_additional_charge'] ?? 0) + $tax, 2);
+                if ($additionalPaymentMethod === 'cod') {
+                    $cashCollected += $additionalAmount;
+                } else {
+                    $onlineReceived += $additionalAmount;
+                    $onlineReceivedNet += (float) ($ar['total_additional_charge'] ?? 0);
+                }
             }
         }
 
         $grossTotal = (float) ($summary['base_total'] ?? 0) - round($totalAdditionalTax, 2);
-        $onlineReceived = (float) ($summary['online_base'] ?? 0) - round($onlineAdditionalTax, 2);
-        $cashCollected = (float) ($summary['cash_base'] ?? 0) - round($cashAdditionalTax, 2);
         $commissionTotal = $grossTotal * $commissionPercentage / 100;
-        $adminReceived = $onlineReceived + $adminCashReceived;
+        $adminReceived = $onlineReceivedNet + $adminCashReceived;
 
         return [
             'total' => (int) ($summary['total'] ?? 0),
@@ -234,8 +278,8 @@ class ProviderHistoryController extends Admin
             'completed' => (int) ($summary['completed'] ?? 0),
             'cancelled' => (int) ($summary['cancelled'] ?? 0),
             'gross_total' => $grossTotal,
-            'online_received' => $onlineReceived,
-            'cash_collected' => $cashCollected,
+            'online_received' => round($onlineReceived, 2),
+            'cash_collected' => round($cashCollected, 2),
             'admin_cash_received' => $adminCashReceived,
             'commission_total' => $commissionTotal,
             'provider_net' => $grossTotal - $commissionTotal,
