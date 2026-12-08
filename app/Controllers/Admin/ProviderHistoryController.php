@@ -229,12 +229,14 @@ class ProviderHistoryController extends Admin
         }
         $additionalChargeRows = $additionalTaxBuilder->get()->getResultArray();
         $totalAdditionalTax = 0.0;
+        $totalTax = 0.0;
         $onlineReceived = 0.0;
         $cashCollected = 0.0;
         $onlineReceivedNet = 0.0;
         foreach ($additionalChargeRows as $ar) {
             $tax = $this->getAdditionalChargesTax($ar['additional_charges'] ?? null);
             $totalAdditionalTax += $tax;
+            $totalTax += (float) ($ar['service_tax'] ?? 0) + $tax;
 
             $basePaymentMethod = strtolower(trim((string) ($ar['payment_method'] ?? '')));
             $serviceAmount = round(
@@ -278,6 +280,7 @@ class ProviderHistoryController extends Admin
             'completed' => (int) ($summary['completed'] ?? 0),
             'cancelled' => (int) ($summary['cancelled'] ?? 0),
             'gross_total' => $grossTotal,
+            'tax_total' => round($totalTax, 2),
             'online_received' => round($onlineReceived, 2),
             'cash_collected' => round($cashCollected, 2),
             'admin_cash_received' => $adminCashReceived,

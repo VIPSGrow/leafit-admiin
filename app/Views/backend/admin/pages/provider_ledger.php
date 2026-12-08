@@ -44,6 +44,7 @@
                 <div id="providerLedgerSummary" class="row d-none mb-4">
                     <div class="col-md-3 mb-3"><div class="card border-left-primary h-100"><div class="card-body"><small><?= labels('provider', 'Provider') ?></small><h5 id="ledgerProviderName" class="mb-0"></h5><small id="ledgerProviderContact"></small></div></div></div>
                     <div class="col-md-3 mb-3"><div class="card border-left-info h-100"><div class="card-body"><small><?= labels('total_amount', 'Gross Booking Total') ?></small><h4 id="ledgerGrossTotal" class="mb-0"></h4><small id="ledgerBookingCount"></small></div></div></div>
+                    <div class="col-md-3 mb-3"><div class="card border-left-info h-100"><div class="card-body"><small><?= labels('total_tax_amount', 'Total TAX Amount') ?></small><h4 id="ledgerTaxTotal" class="mb-0"></h4></div></div></div>
                     <div class="col-md-3 mb-3"><div class="card border-left-success h-100"><div class="card-body"><small><?= labels('online_received_by_admin', 'Online Received by Admin') ?></small><h4 id="ledgerOnlineReceived" class="mb-0"></h4></div></div></div>
                     <div class="col-md-3 mb-3"><div class="card border-left-warning h-100"><div class="card-body"><small><?= labels('cash_collected_by_provider', 'Cash Collected by Provider') ?></small><h4 id="ledgerCashCollected" class="mb-0"></h4></div></div></div>
                     <div class="col-md-3 mb-3"><div class="card border-left-success h-100"><div class="card-body"><small><?= labels('commission_received_in_cash', 'Commission Received in Cash') ?></small><h4 id="ledgerAdminCashReceived" class="mb-0"></h4></div></div></div>
@@ -60,6 +61,8 @@
                             <thead><tr>
                                 <th data-field="id" data-sortable="true"><?= labels('id', 'ID') ?></th>
                                 <th data-field="order_id" data-formatter="providerLedgerOrderIdFormatter"><?= labels('order_id', 'Order ID') ?></th>
+                                <th data-field="status_badge"><?= labels('status', 'Status') ?></th>
+                                <th data-field="payment_status"><?= labels('payment_status', 'Payment Status') ?></th>
                                 <th data-field="message"><?= labels('message', 'Message') ?></th>
                                 <th data-field="type_badge"><?= labels('type', 'Ledger Type') ?></th>
                                 <th data-field="date" data-sortable="true"><?= labels('date', 'Date') ?></th>
@@ -68,8 +71,8 @@
                                 <th data-field="online_amount"><?= labels('online_received', 'Online Received') ?> (<?= esc($currency) ?>)</th>
                                 <th data-field="cash_amount"><?= labels('cash_collected', 'Cash Collected') ?> (<?= esc($currency) ?>)</th>
                                 <th data-field="commission_amount"><?= labels('commission_amount', 'Commission Amount') ?> (<?= esc($currency) ?>)</th>
-                                <th data-field="status_badge"><?= labels('status', 'Status') ?></th>
-                                <th data-field="payment_status"><?= labels('payment_status', 'Payment Status') ?></th>
+                                
+                                
                             </tr></thead>
                         </table>
                     </div>
@@ -136,6 +139,7 @@
                 $('#ledgerProviderName').text(provider.company_name || provider.username);
                 $('#ledgerProviderContact').text(provider.email || provider.phone || '');
                 $('#ledgerGrossTotal').text(providerLedgerMoney(response.bookings.gross_total));
+                $('#ledgerTaxTotal').text(providerLedgerMoney(response.bookings.tax_total));
                 $('#ledgerOnlineReceived').text(providerLedgerMoney(response.bookings.online_received));
                 $('#ledgerCashCollected').text(providerLedgerMoney(response.bookings.cash_collected));
                 $('#ledgerAdminCashReceived').text(providerLedgerMoney(response.bookings.admin_cash_received));
