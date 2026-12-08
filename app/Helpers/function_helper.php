@@ -9814,7 +9814,7 @@ if (!function_exists('_upload_work_evidence_files')) {
 }
 
 if (!function_exists('_settle_completed_non_cod')) {
-    function _settle_completed_non_cod(int $order_id, array $order, float $commission, string $admin_commission_pct, bool $otpEnabled, string $languageCode): void
+    function _settle_completed_non_cod(int $order_id, array $order, float $commission, float $commissionableAmount, string $admin_commission_pct, bool $otpEnabled, string $languageCode): void
     {
         $partner_id = $order['partner_id'];
         $user_details = fetch_details('users', ['id' => $partner_id]);
@@ -9822,7 +9822,7 @@ if (!function_exists('_settle_completed_non_cod')) {
             return;
         }
 
-        $unsettled_amount = max(0, (float) $order['final_total'] - $commission);
+        $unsettled_amount = max(0, $commissionableAmount - $commission);
         $pending_commission = max(0, (float) ($user_details[0]['payable_commision'] ?? 0));
         $commission_offset = min($pending_commission, $unsettled_amount);
         $settlement_amount = $unsettled_amount - $commission_offset;
@@ -10175,13 +10175,34 @@ if (!function_exists('validate_order_status')) {
             $order_details = fetch_details('orders', ['id' => $order_id]);
             $partner_id = $order_details[0]['partner_id'];
             $admin_commission_pct = get_admin_commision($partner_id);
-            $commission = (float) $order_details[0]['total'] * ((float) $admin_commission_pct / 100);
+            $serviceTax = (float) ($db->table('order_services')
+                ->select('COALESCE(SUM(tax_amount * quantity), 0) as tax_amount', false)
+                ->where('order_id', $order_id)
+                ->get()
+                ->getRowArray()['tax_amount'] ?? 0);
+            $additionalCharges = json_decode($order_details[0]['additional_charges'] ?? '', true);
+            $additionalTax = 0.0;
+            if (is_array($additionalCharges)) {
+                foreach ($additionalCharges as $charge) {
+                    $additionalTax += (float) ($charge['tax_amount'] ?? 0);
+                }
+            }
+            $commissionableAmount = max(
+                0,
+                round(
+                    (float) ($order_details[0]['final_total'] ?? 0)
+                        - round($serviceTax, 2)
+                        - round($additionalTax, 2),
+                    2
+                )
+            );
+            $commission = round($commissionableAmount * ((float) $admin_commission_pct / 100), 2);
 
             update_details(['status' => $status] + $statusActorFields, ['id' => $order_id], 'orders');
             send_booking_status_notifications($order_id, $status, $translated_status, $active_status, $languageCode, $user_id);
 
             if ($order_details[0]['payment_method'] !== 'cod') {
-                _settle_completed_non_cod($order_id, $order_details[0], $commission, $admin_commission_pct, $otpEnabled, $languageCode);
+                _settle_completed_non_cod($order_id, $order_details[0], $commission, $commissionableAmount, $admin_commission_pct, $otpEnabled, $languageCode);
             } else {
                 _settle_completed_cod($order_id, $order_details[0], $active_status1[0], $commission, $admin_commission_pct, $otpEnabled, $languageCode, $user_id);
             }
